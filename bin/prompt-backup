@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# prompt-backup: timestamped snapshots of prompt directories with retention.
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+# shellcheck source=../lib/retention.sh
+. "$REPO_ROOT/lib/retention.sh"
+
+DEST=""
+KEEP=""
+CONFIG="$REPO_ROOT/conf/prompt-backup.json"
+DRY_RUN=0
+SOURCE=""
+
+usage() {
+  cat <<'EOF'
+usage: prompt-backup [options] <source-dir>
+
+  -d, --dest DIR      backup root (default: ./backups)
+  -k, --keep N        snapshots kept per source (default: 7)
+  -c, --config FILE   json config supplying dest and keep
+  -n, --dry-run       print the plan without writing
+  -h, --help          show this text
+EOF
+}
+
+log() { printf '%s\n' "$*" >&2; }
+die() { log "prompt-backup: $*"; exit 1; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -d|--dest)    [ "$#" -ge 2 ] || die "missing value for $1"; DEST=$2; shift 2 ;;
+    -k|--keep)    [ "$#" -ge 2 ] || die "missing value for $1"; KEEP=$2; shift 2 ;;
+    -c|--config)  [ "$#" -ge 2 ] || die "missing value for $1"; CONFIG=$2; shift 2 ;;
+    -n|--dry-run) DRY_RUN=1; shift ;;
+    -h|--help)    usage; exit 0 ;;
+    --)           shift; break ;;
+    -*)           die "unknown option: $1" ;;
+    *)            break ;;
+  esac
+done
+
+[ "$#" -eq 1 ] || { usage >&2; exit 2; }
+SOURCE=$1
+[ -d "$SOURCE" ] || die "not a directory: $SOURCE"
+
+if [ -f "$CONFIG" ]; then
+  [ -n "$DEST" ] || DEST=$(config_lookup "$CONFIG" dest "./backups")
+  [ -n "$KEEP" ] || KEEP=$(config_lookup "$CONFIG" keep "7")
+fi
+[ -n "$DEST" ] || DEST="./backups"
+[ -n "$KEEP" ] || KEEP="7"
+
+case "$KEEP" in
+  ''|*[!0-9]*) die "keep must be a whole number: $KEEP" ;;
+esac
+[ "$KEEP" -ge 1 ] || die "keep must be at least 1"
+
+STAMP=$(snapshot_stamp)
+NAME=$(basename -- "$SOURCE")
+TARGET="$DEST/$NAME/$STAMP"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf 'would create %s\n' "$TARGET"
+  prune_snapshots "$DEST/$NAME" "$KEEP" 1
+  exit 0
+fi
+
+mkdir -p -- "$TARGET"
+cp -R -- "$SOURCE/." "$TARGET/"
+FILES=$(find "$TARGET" -type f | wc -l | tr -d ' ')
+{
+  printf 'source=%s\n' "$SOURCE"
+  printf 'stamp=%s\n' "$STAMP"
+  printf 'files=%s\n' "$FILES"
+} > "$TARGET/.backup-meta"
+printf 'created %s\n' "$TARGET"
+prune_snapshots "$DEST/$NAME" "$KEEP" 0
